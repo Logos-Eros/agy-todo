@@ -1,0 +1,12 @@
+{
+  "name": "agy-todo",
+  "displayName": "agy-todo",
+  "version": "1.0.0",
+  "description": "A quiet, local-first personal todo and memo MCP App plugin for Antigravity with stale task detection, on-demand conversation digest, and optional startup desktop reminders.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 agy-todo 面板看看还有哪些待办和备忘",
+    "帮我整理这段对话内容，提炼成简短待办记到 agy-todo",
+    "帮我记着这个结论作为备忘，打上当前项目标签"
+  ]
+}

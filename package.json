@@ -1,0 +1,46 @@
+{
+  "name": "agy-todo",
+  "version": "1.0.0",
+  "description": "A quiet, local-first personal todo and memo MCP App plugin for Antigravity.",
+  "license": "MIT",
+  "author": "OINXZX",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OINXZX/agy-todo.git"
+  },
+  "homepage": "https://github.com/OINXZX/agy-todo#readme",
+  "bugs": {
+    "url": "https://github.com/OINXZX/agy-todo/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "mcp",
+    "mcp-app",
+    "todo",
+    "memo",
+    "plugin",
+    "local-first"
+  ],
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs",
+    "install:plugin": "node scripts/install.mjs --build",
+    "uninstall:plugin": "node scripts/uninstall.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^0.4.0",
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2"
+  }
+}
