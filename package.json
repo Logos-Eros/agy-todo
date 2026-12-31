@@ -3,14 +3,14 @@
   "version": "1.0.0",
   "description": "A quiet, local-first personal todo and memo MCP App plugin for Antigravity.",
   "license": "MIT",
-  "author": "OINXZX",
+  "author": "Logos-Eros",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OINXZX/agy-todo.git"
+    "url": "git+https://github.com/Logos-Eros/agy-todo.git"
   },
-  "homepage": "https://github.com/OINXZX/agy-todo#readme",
+  "homepage": "https://github.com/Logos-Eros/agy-todo#readme",
   "bugs": {
-    "url": "https://github.com/OINXZX/agy-todo/issues"
+    "url": "https://github.com/Logos-Eros/agy-todo/issues"
   },
   "keywords": [
     "antigravity",

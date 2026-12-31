@@ -38,7 +38,7 @@
 ### Windows（PowerShell）
 
 ```powershell
-git clone https://github.com/OINXZX/agy-todo.git
+git clone https://github.com/Logos-Eros/agy-todo.git
 cd agy-todo
 .\install.ps1
 ```
@@ -46,7 +46,7 @@ cd agy-todo
 ### macOS / Linux
 
 ```sh
-git clone https://github.com/OINXZX/agy-todo.git
+git clone https://github.com/Logos-Eros/agy-todo.git
 cd agy-todo
 sh ./install.sh
 ```
