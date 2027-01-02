@@ -391,6 +391,11 @@ textarea:focus-visible {
   border-top: 1px solid var(--border-secondary);
 }
 
+.quick-note {
+  width: 100%;
+  min-height: 32px;
+}
+
 .search-collapse {
   display: flex;
   gap: 6px;
@@ -683,6 +688,71 @@ textarea:focus-visible {
   padding-top: 2px;
 }
 
+.next-step,
+.pending-step,
+.plan-notes,
+.plan-title {
+  overflow-wrap: anywhere;
+}
+
+.next-step {
+  font-size: 12px;
+  padding: 4px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-info);
+  white-space: pre-wrap;
+}
+
+.next-step strong,
+.think-btn,
+.plan-title span {
+  color: var(--text-info);
+}
+
+.item-card .next-step,
+.tag-plan .next-step,
+.pending-step,
+.plan-notes {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.plan-picker {
+  height: 22px;
+  max-width: min(100%, 150px);
+  font-size: 11px;
+  padding: 0 3px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.tag-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--border-primary);
+  border-left: 3px solid var(--text-info);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+
+.plan-title {
+  text-align: left;
+  font-weight: 600;
+}
+
+.plan-title span,
+.plan-notes {
+  font-size: 12px;
+}
+
+.plan-notes {
+  color: var(--text-secondary);
+}
+
 /* Detail View Popup & Action Row */
 .drawer-actions {
   display: flex;
@@ -822,6 +892,14 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+
+.field[hidden] {
+  display: none;
+}
+
+.field .step-input {
+  min-height: 46px;
 }
 
 .field-label {

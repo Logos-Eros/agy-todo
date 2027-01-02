@@ -21,6 +21,15 @@ const prioritySchema = z.enum(['high', 'medium', 'low']);
 const notifyModeSchema = z.enum(['active_and_stale', 'active_only', 'silent']);
 const tagSortModeSchema = z.enum(['aging', 'count']);
 const languageSchema = z.enum(['auto', 'zh', 'en']);
+const planningFields = {
+  nextStep: z.string().optional().describe('One concrete next action. Changing it counts as progress.'),
+  planForTag: z.string().optional().describe('Designate this memo as the plan for one of its tags, replacing any previous plan.'),
+};
+const planningUpdates = {
+  nextStep: planningFields.nextStep.nullable().describe('One next action, or null to clear. A change counts as progress.'),
+  planForTag: planningFields.planForTag.nullable().describe('One tag on this memo to plan for, or null to unset. Replaces the previous plan.'),
+  touch: z.boolean().optional().describe('True only for an explicit Resume, even when already in progress.'),
+};
 const subtaskInputSchema = z.object({
   id: z.string().optional(),
   text: z.string().min(1),
@@ -66,7 +75,9 @@ function formatItemLine(item: TodoItem, staleInfo?: { isStale: boolean; daysElap
   const tags = item.tags.length > 0 ? ' ' + item.tags.map((t) => `#${t}`).join(' ') : '';
   const due = item.dueDate ? ` [due:${item.dueDate}]` : '';
   const stale = staleInfo?.isStale ? ` [stale:${staleInfo.daysElapsed}d]` : '';
-  return `[${item.id}] (${item.kind}/${item.status}/${item.priority}) ${item.title}${due}${stale}${tags}`;
+  const plan = item.planForTag ? ` [plan:#${item.planForTag}]` : '';
+  const step = item.nextStep ? `\n  Next step: ${item.nextStep}` : '';
+  return `[${item.id}] (${item.kind}/${item.status}/${item.priority}) ${item.title}${due}${stale}${tags}${plan}${step}`;
 }
 
 function stateResult(store: TodoStore, text: string) {
@@ -157,7 +168,7 @@ function createServer(store: TodoStore): McpServer {
         kind: z.enum(['todo', 'memo', 'all']).optional(),
         status: z.enum(['todo', 'in_progress', 'done', 'active', 'all']).optional(),
         tag: z.string().optional(),
-        staleOnly: z.boolean().optional(),
+        staleOnly: z.boolean().optional().describe('Only active, unsnoozed todos without recent progress.'),
         query: z.string().optional(),
       },
     },
@@ -190,6 +201,7 @@ function createServer(store: TodoStore): McpServer {
         priority: prioritySchema.optional(),
         tags: z.array(z.string()).optional(),
         notes: z.string().optional(),
+        ...planningFields,
         subtasks: z.array(z.union([z.string(), subtaskInputSchema])).optional(),
         dueDate: z.string().optional(),
         workspace: z.string().optional(),
@@ -230,6 +242,7 @@ function createServer(store: TodoStore): McpServer {
         priority: prioritySchema.optional(),
         tags: z.array(z.string()).optional(),
         notes: z.string().optional(),
+        ...planningUpdates,
         subtasks: z.array(subtaskInputSchema).optional(),
         dueDate: z.string().nullable().optional(),
         workspace: z.string().nullable().optional(),
@@ -307,6 +320,7 @@ function createServer(store: TodoStore): McpServer {
         priority: prioritySchema.optional(),
         tags: z.array(z.string()).optional(),
         notes: z.string().optional(),
+        ...planningFields,
         subtasks: z.array(z.union([z.string(), subtaskInputSchema])).optional(),
         dueDate: z.string().optional(),
         filePath: z.string().optional(),
@@ -316,7 +330,9 @@ function createServer(store: TodoStore): McpServer {
     },
     async (args) => {
       const item = store.addItem(args);
-      return stateResult(store, `Created ${item.id}`);
+      const result = stateResult(store, `Created ${item.id}`);
+      result.structuredContent.createdId = item.id;
+      return result;
     },
   );
 
@@ -333,6 +349,7 @@ function createServer(store: TodoStore): McpServer {
         priority: prioritySchema.optional(),
         tags: z.array(z.string()).optional(),
         notes: z.string().optional(),
+        ...planningUpdates,
         subtasks: z.array(subtaskInputSchema).optional(),
         dueDate: z.string().nullable().optional(),
         filePath: z.string().nullable().optional(),

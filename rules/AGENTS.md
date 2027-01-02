@@ -28,7 +28,13 @@ Before automatically updating any existing item, call `todo_list` (or check the 
   - **Auto-completion**: When a task already tracked in `agy-todo` (especially `in_progress`) is clearly completed and verified during the current conversation, call `todo_update` with `status: "done"` and briefly inform the user in one line so they can undo if needed.
   - **Stale items**: If `todo_list` shows stale items relevant to the current project, mention them concisely once so the user can decide whether to resume, mark done, snooze, or delete.
 
-## 4. Quiet Behavior
+## 4. Planning and saving progress
+
+- **帮我想下一步 / 重新想想 / Think through the next step** — Discuss only. Use the item's notes, next step, subtasks and days without progress. Read the linked file first if available. Ask one focused question if the blocker is unclear, compare 2–3 directions and their trade-offs, then suggest one cheap test or explain why dropping the task may make sense. Do not create a backlog, change the item, resume it or snooze it during discussion.
+- **保存进展 / Save progress** — Identify the existing item with `todo_list` if needed. Use `todo_update` with its ID and the agreed concrete action in `nextStep`. Preserve existing notes and subtasks. Ask if the action is ambiguous. A changed next step counts as progress. Editing notes or snoozing does not. Use `touch: true` only on an explicit request to resume.
+- **设为标签规划头 / Set as tag plan** — Only on request, set `planForTag` to one of the memo's tags. This replaces the previous plan for that tag. Use `null` to unset it. Pinning is independent. Memos never count as stale.
+
+## 5. Quiet Behavior
 
 - Do not inject unsolicited todo summaries into every reply.
 - Do not open `todo_open` automatically unless the user asks to view the panel or manage items visually.

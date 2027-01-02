@@ -44,17 +44,14 @@ export function evaluateStartupSummary(
 
   for (const item of items) {
     if (item.status === 'done') continue;
-    const stale = getStaleInfo(item, settings.staleDays, nowMs);
+    const { isStale } = getStaleInfo(item, settings.staleDays, nowMs);
     const isInProgress = item.kind === 'todo' && item.status === 'in_progress';
     const isDue = isDueTodayOrOverdue(item, nowMs);
 
-    if (isInProgress) {
-      inProgressCount += 1;
-      if (sampleTitles.length < 2) sampleTitles.push(item.title);
-    }
-    if (stale.isStale) {
-      staleCount += 1;
-      if (sampleTitles.length < 2 && !isInProgress) sampleTitles.push(item.title);
+    if (isInProgress) inProgressCount += 1;
+    if (isStale) staleCount += 1;
+    if (sampleTitles.length < 2 && (isInProgress || (isStale && settings.startupNotifyMode !== 'active_only'))) {
+      sampleTitles.push(item.title);
     }
     if (isDue) {
       dueCount += 1;

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -118,6 +119,170 @@ test('agy-todo seeds welcome guide on fresh install', async (t) => {
   assert.equal(listRes.structuredContent.items.length, 1);
   assert.equal(listRes.structuredContent.items[0].kind, 'memo');
   assert.equal(listRes.structuredContent.items[0].pinned, true);
+  assert.equal(listRes.structuredContent.items[0].planForTag, undefined);
+});
+
+async function testStore(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-todo-progress-'));
+  const client = new McpTestClient(dir, ['--no-welcome-seed']);
+  t.after(async () => {
+    await client.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await client.request('initialize', {
+    protocolVersion: '2025-03-26',
+    capabilities: {},
+    clientInfo: { name: 'agy-todo-progress-test', version: '1.0.0' },
+  });
+  client.notify('notifications/initialized');
+  const call = async (name, args = {}) => {
+    const result = await client.request('tools/call', { name, arguments: args });
+    if (result.isError) throw new Error(result.content[0].text);
+    return result.structuredContent;
+  };
+  const file = path.join(dir, 'store.json');
+  const load = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const save = (data) => fs.writeFileSync(file, JSON.stringify(data), 'utf8');
+  const markdown = () => fs.readFileSync(path.join(dir, 'todos.md'), 'utf8');
+  return { dir, call, load, save, markdown };
+}
+
+test('old memos stay out of panel, MCP, backup and startup stale counts', async (t) => {
+  const { dir, call, load, save, markdown } = await testStore(t);
+  const old = new Date(Date.now() - 12 * 86400000).toISOString();
+  save({
+    version: 1,
+    items: [
+      { id: 'memo', title: 'Old memo', kind: 'memo', updatedAt: old, pinned: true },
+      { id: 'todo', title: 'Old todo', kind: 'todo', updatedAt: old },
+    ],
+  });
+  const view = await call('app_get_state');
+  assert.equal(view.stats.staleCount, 1);
+  assert.equal(view.staleMap.memo.isStale, false);
+  assert.equal(view.staleMap.todo.daysElapsed, 12);
+  assert.deepEqual((await call('todo_list', { staleOnly: true })).items.map((i) => i.id), ['todo']);
+  const edited = await call('todo_update', { id: 'memo', notes: 'Still useful' });
+  assert.equal(edited.item.lastTouchedAt, old);
+  assert.equal(load().version, 1);
+  assert.doesNotMatch(markdown(), /Old memo.*stale:/);
+  assert.match(markdown(), /Old todo.*stale:12d/);
+
+  // Exercise notification selection without sending a desktop notification.
+  const bundle = await build({
+    stdin: {
+      contents: "export { TodoStore } from './src/store.ts'; export { evaluateStartupSummary } from './src/startup-notify.ts';",
+      resolveDir: rootDir,
+    },
+    bundle: true, platform: 'node', format: 'esm', write: false,
+  });
+  const { TodoStore, evaluateStartupSummary } = await import(
+    'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64')
+  );
+  const store = new TodoStore(dir);
+  const summary = evaluateStartupSummary(store);
+  assert.equal(summary.staleCount, 1);
+  assert.match(summary.body, /Old todo/);
+  assert.doesNotMatch(summary.body, /Old memo/);
+  await call('todo_update', { id: 'todo', snoozeDays: 1 });
+  assert.equal(evaluateStartupSummary(store).shouldNotify, false);
+  assert.equal(evaluateStartupSummary(store, { now: Date.now() + 2 * 86400000 }).staleCount, 1);
+});
+
+test('edits and both snooze routes preserve progress, only real advances reset it', async (t) => {
+  const { call, load, save, markdown } = await testStore(t);
+  const { item } = await call('todo_add', {
+    title: 'Review', nextStep: ' Read spec ', subtasks: ['Read', 'Test'],
+  });
+  const { id } = item;
+  const old = '2020-01-01T00:00:00.000Z';
+  const age = () => {
+    const data = load();
+    data.items[0].updatedAt = data.items[0].lastTouchedAt = old;
+    save(data);
+  };
+  const check = async (name, args, progress) => {
+    age();
+    await call(name, args);
+    const updated = load().items[0];
+    assert.notEqual(updated.updatedAt, old);
+    assert.equal(updated.lastTouchedAt, progress ? updated.updatedAt : old, JSON.stringify(args));
+    return updated;
+  };
+  assert.equal(load().items[0].nextStep, 'Read spec');
+  assert.match(markdown(), /Next step: Read spec/);
+  const snoozed = await check('todo_update', { id, snoozeDays: 7 }, false);
+  assert.ok(Date.parse(snoozed.snoozedUntil) > Date.now());
+  const edit = await check('app_update_item', {
+    id, status: 'todo', title: 'Review API', priority: 'low', tags: ['test'],
+    pinned: true, dueDate: '2030-01-02', notes: 'Context', nextStep: 'Read spec',
+  }, false);
+  assert.equal(edit.snoozedUntil, snoozed.snoozedUntil);
+  assert.equal((await check('todo_update', { id, status: 'in_progress' }, true)).snoozedUntil, undefined);
+  const appSnooze = await check('app_snooze_item', { id, days: 7 }, false);
+  assert.ok(Date.parse(appSnooze.snoozedUntil) > Date.now());
+  const unchanged = await check('todo_update', { id, status: 'in_progress', notes: 'Edit' }, false);
+  assert.equal(unchanged.snoozedUntil, appSnooze.snoozedUntil);
+  const resume = await check('app_update_item', { id, status: 'in_progress', touch: true }, true);
+  assert.equal(resume.snoozedUntil, undefined);
+  const toggle = { itemId: id, subtaskId: item.subtasks[0].id };
+  await check('app_toggle_subtask', toggle, true);
+  await check('app_toggle_subtask', toggle, false);
+  const subtasks = [{ text: 'Read', done: true }, { text: 'Test' }];
+  await check('todo_update', { id, subtasks }, true);
+  await check('todo_update', { id, subtasks }, false);
+  await check('app_update_item', { id, subtasks: [...subtasks, { text: 'New' }] }, false);
+  await check('app_update_item', { id, nextStep: 'Run smoke tests' }, true);
+  assert.match(markdown(), /Next step: Run smoke tests/);
+  assert.equal((await call('todo_list', { query: 'smoke' })).items[0].id, id);
+  await check('todo_update', { id, nextStep: 'Verify output' }, true);
+  assert.equal((await call('app_get_state')).items[0].nextStep, 'Verify output');
+  await call('todo_update', { id, nextStep: null });
+  assert.doesNotMatch(markdown(), /Next step:/);
+  assert.equal(load().items[0].subtasks.length, 3);
+});
+
+test('explicit memo plans are unique per tag, independent of pins, and safe across undo', async (t) => {
+  const { call, load, save, markdown } = await testStore(t);
+  const first = (await call('todo_add', {
+    kind: 'memo', title: 'First', tags: ['API'], pinned: true, planForTag: '#api',
+  })).item;
+  assert.equal(first.planForTag, 'API');
+  const data = load();
+  const old = '2020-01-01T00:00:00.000Z';
+  data.items[0].lastTouchedAt = data.items[0].updatedAt = old;
+  save(data);
+  const view = await call('app_create_item', {
+    kind: 'memo', title: 'Second', tags: ['api', 'UI'], nextStep: 'Draft', planForTag: 'API',
+  });
+  const id = view.createdId;
+  const replaced = view.items.find((i) => i.id === first.id);
+  assert.equal(replaced.planForTag, undefined);
+  assert.equal(replaced.pinned, true);
+  assert.equal(replaced.lastTouchedAt, old);
+  assert.notEqual(replaced.updatedAt, old);
+  const second = view.items.find((i) => i.id === id);
+  assert.equal(second.planForTag, 'api');
+  assert.equal(second.nextStep, 'Draft');
+  assert.equal(second.pinned, false);
+  assert.match(markdown(), /Second.*plan:#api/);
+  await call('app_update_item', { id, planForTag: 'ui' });
+  const plan = await call('todo_update', { id: first.id, planForTag: 'api' });
+  assert.equal(plan.item.lastTouchedAt, old);
+  assert.equal(plan.state.items.filter((i) => i.planForTag).length, 2);
+  await assert.rejects(call('todo_update', { id, planForTag: 'missing' }), /planForTag/);
+  await assert.rejects(call('todo_add', { title: 'Todo', tags: ['api'], planForTag: 'api' }), /planForTag/);
+  await call('todo_update', { id: first.id, status: 'done' });
+  await call('app_clear_completed');
+  await call('app_update_item', { id, planForTag: 'api' });
+  const restored = await call('app_undo_clear_completed');
+  assert.deepEqual(restored.items.filter((i) => i.planForTag).map((i) => i.id), [id]);
+  assert.equal((await call('todo_update', { id, planForTag: null })).item.planForTag, undefined);
+  await call('app_update_item', { id, planForTag: 'UI' });
+  assert.equal((await call('todo_update', { id, tags: ['api'] })).item.planForTag, undefined);
+  await call('todo_update', { id, planForTag: 'api' });
+  await call('app_convert_kind', { id });
+  assert.equal(load().items.find((i) => i.id === id).planForTag, undefined);
 });
 
 test('agy-todo MCP App end-to-end protocol & workflow', async (t) => {

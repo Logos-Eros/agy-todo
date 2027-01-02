@@ -133,6 +133,37 @@ function normalizeOptionalText(raw?: string | null): string | undefined {
   return trimmed || undefined;
 }
 
+function planTag(kind: ItemKind, tags: string[], raw?: string | null): string | undefined {
+  if (kind !== 'memo' || !raw) return undefined;
+  const key = normalizeTags([raw])[0]?.toLowerCase();
+  return tags.find((tag) => tag.toLowerCase() === key);
+}
+
+function assignPlan(items: TodoItem[], item: TodoItem, raw: string | null | undefined, nowIso: string): void {
+  item.planForTag = planTag(item.kind, item.tags, raw);
+  if (!item.planForTag) {
+    if (raw?.trim()) throw new Error('planForTag must match a tag on a memo');
+    return;
+  }
+  const key = item.planForTag.toLowerCase();
+  for (const other of items) {
+    if (other.id !== item.id && other.planForTag?.toLowerCase() === key) {
+      other.planForTag = undefined;
+      other.updatedAt = nowIso;
+    }
+  }
+}
+
+function dedupePlans(items: TodoItem[]): void {
+  const seen = new Set<string>();
+  for (const item of items) {
+    const key = item.planForTag?.toLowerCase();
+    if (!key) continue;
+    if (seen.has(key)) item.planForTag = undefined;
+    seen.add(key);
+  }
+}
+
 function normalizeSettings(raw?: Partial<TodoSettings>): TodoSettings {
   const s = raw ?? {};
   const staleDaysNum = Number(s.staleDays);
@@ -398,13 +429,16 @@ function normalizeItem(raw: Partial<TodoItem>, nowIso: string): TodoItem | null 
       ? raw.lastTouchedAt
       : updatedAt;
 
+  const tags = normalizeTags(raw.tags);
   return {
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : makeId(kind === 'memo' ? 'm' : 't'),
     kind,
     title: raw.title.trim(),
     status,
     priority,
-    tags: normalizeTags(raw.tags),
+    tags,
+    planForTag: planTag(kind, tags, raw.planForTag),
+    nextStep: normalizeOptionalText(raw.nextStep),
     notes: typeof raw.notes === 'string' ? raw.notes : '',
     subtasks: normalizeSubtasks(raw.subtasks),
     dueDate: normalizeDateString(raw.dueDate),
@@ -436,7 +470,7 @@ export function getStaleInfo(
   staleDays: number,
   nowMs: number = Date.now(),
 ): StaleInfo {
-  if (item.status === 'done') {
+  if (item.kind === 'memo' || item.status === 'done') {
     return { isStale: false, daysElapsed: 0, isSnoozed: false };
   }
   const refTime = Date.parse(item.lastTouchedAt || item.updatedAt || item.createdAt);
@@ -523,6 +557,7 @@ export function renderMarkdownBackup(data: StoreData, nowMs: number = Date.now()
     const mark = item.status === 'done' ? 'x' : item.status === 'in_progress' ? '~' : ' ';
     const badges: string[] = [];
     if (item.pinned) badges.push('pinned');
+    if (item.planForTag) badges.push(`plan:#${item.planForTag}`);
     if (item.priority === 'high') badges.push('HIGH');
     else if (item.priority === 'low') badges.push('low');
     if (item.dueDate) badges.push(`due:${item.dueDate}`);
@@ -531,6 +566,7 @@ export function renderMarkdownBackup(data: StoreData, nowMs: number = Date.now()
     const tagStr = item.tags.length > 0 ? ' ' + item.tags.map((t) => `#${t}`).join(' ') : '';
     const badgeStr = badges.length > 0 ? ` [${badges.join(', ')}]` : '';
     const out = [`- [${mark}] ${item.title}${badgeStr}${tagStr}`];
+    if (item.nextStep) out.push(`  - Next step: ${item.nextStep.replace(/\r?\n/g, '\n    ')}`);
     if (item.notes.trim()) {
       for (const noteLine of item.notes.trim().split(/\r?\n/)) {
         out.push(`  - ${noteLine}`);
@@ -599,6 +635,7 @@ export class TodoStore {
             .map((entry) => normalizeItem(entry as Partial<TodoItem>, nowIso))
             .filter((x): x is TodoItem => x !== null)
         : [];
+      dedupePlans(items);
       const tagRegistry = normalizeTagRegistry((parsed as Partial<StoreData>).tagRegistry);
       const lastClearedCompleted = Array.isArray(parsed.runtime?.lastClearedCompleted)
         ? parsed.runtime.lastClearedCompleted
@@ -724,6 +761,7 @@ export class TodoStore {
         const hay = [
           item.title,
           item.notes,
+          item.nextStep ?? '',
           item.tags.join(' '),
           item.subtasks.map((s) => s.text).join(' '),
           item.filePath ?? '',
@@ -764,6 +802,7 @@ export class TodoStore {
       priority,
       tags: normalizeTags(input.tags),
       notes: typeof input.notes === 'string' ? input.notes : '',
+      nextStep: normalizeOptionalText(input.nextStep),
       subtasks: normalizeSubtasks(input.subtasks),
       dueDate: normalizeDateString(input.dueDate),
       workspace: normalizeOptionalText(input.workspace),
@@ -776,6 +815,7 @@ export class TodoStore {
       lastTouchedAt: nowIso,
       completedAt: status === 'done' ? nowIso : undefined,
     };
+    assignPlan(data.items, item, input.planForTag, nowIso);
     data.items.unshift(item);
     touchTags(data, item.tags, nowIso);
     this.save(data, nowMs);
@@ -783,7 +823,10 @@ export class TodoStore {
   }
 
   updateItem(input: UpdateItemInput, nowMs: number = Date.now()): TodoItem {
-    const data = this.load();
+    return this.applyUpdate(this.load(), input, nowMs);
+  }
+
+  private applyUpdate(data: StoreData, input: UpdateItemInput, nowMs: number): TodoItem {
     const idx = data.items.findIndex((x) => x.id === input.id);
     if (idx === -1) throw new Error(`Item not found: ${input.id}`);
     const current = data.items[idx];
@@ -796,10 +839,10 @@ export class TodoStore {
       if (!trimmed) throw new Error('Title cannot be empty');
       next.title = trimmed;
     }
-    if (input.status && VALID_STATUSES.has(input.status)) {
+    if (input.status && input.status !== current.status && VALID_STATUSES.has(input.status)) {
       next.status = input.status;
       if (input.status === 'done') {
-        next.completedAt = current.status === 'done' && current.completedAt ? current.completedAt : nowIso;
+        next.completedAt = nowIso;
         next.snoozedUntil = undefined;
       } else {
         next.completedAt = undefined;
@@ -811,8 +854,28 @@ export class TodoStore {
       next.tags = nextTags;
       touchTags(data, nextTags, nowIso);
     }
+    if (input.planForTag !== undefined) {
+      assignPlan(data.items, next, input.planForTag, nowIso);
+    } else {
+      next.planForTag = planTag(next.kind, next.tags, current.planForTag);
+    }
     if (input.notes !== undefined) next.notes = typeof input.notes === 'string' ? input.notes : '';
-    if (input.subtasks !== undefined) next.subtasks = normalizeSubtasks(input.subtasks);
+    if (input.nextStep !== undefined) next.nextStep = normalizeOptionalText(input.nextStep);
+    let checkedSubtask = false;
+    if (input.subtasks !== undefined) {
+      // MCP clients may omit ids when resending the whole list.
+      const unmatched = new Map(current.subtasks.map((st) => [st.id, st]));
+      for (const st of input.subtasks) if (st.id) unmatched.delete(st.id);
+      next.subtasks = normalizeSubtasks(input.subtasks.map((st) => {
+        if (st.id) return st;
+        const prev = [...unmatched.values()].find((s) => s.text === st.text.trim());
+        if (!prev) return st;
+        unmatched.delete(prev.id);
+        return { ...st, id: prev.id };
+      }));
+      const wasDone = new Set(current.subtasks.filter((s) => s.done).map((s) => s.id));
+      checkedSubtask = next.subtasks.some((s) => s.done && !wasDone.has(s.id));
+    }
     if (input.dueDate !== undefined) next.dueDate = normalizeDateString(input.dueDate);
     if (input.workspace !== undefined) next.workspace = normalizeOptionalText(input.workspace);
     if (input.filePath !== undefined) next.filePath = normalizeOptionalText(input.filePath);
@@ -834,9 +897,11 @@ export class TodoStore {
     }
 
     next.updatedAt = nowIso;
-    if (input.touch !== false) {
+    const progressed = input.touch === true || checkedSubtask || next.nextStep !== current.nextStep ||
+      (next.status === 'in_progress' && current.status !== next.status);
+    if (progressed) {
       next.lastTouchedAt = nowIso;
-      if (input.status !== undefined && input.status !== 'done' && input.snoozeDays === undefined) {
+      if (input.snoozedUntil === undefined && input.snoozeDays === undefined) {
         next.snoozedUntil = undefined;
       }
     }
@@ -862,12 +927,8 @@ export class TodoStore {
     const item = data.items[idx];
     const sub = item.subtasks.find((s) => s.id === subtaskId);
     if (!sub) throw new Error(`Subtask not found: ${subtaskId}`);
-    sub.done = !sub.done;
-    const nowIso = new Date(nowMs).toISOString();
-    item.updatedAt = nowIso;
-    item.lastTouchedAt = nowIso;
-    this.save(data, nowMs);
-    return item;
+    const subtasks = item.subtasks.map((s) => s === sub ? { ...s, done: !s.done } : s);
+    return this.applyUpdate(data, { id: itemId, subtasks }, nowMs);
   }
 
   convertItemKind(id: string, targetKind?: ItemKind, nowMs: number = Date.now()): TodoItem {
@@ -881,20 +942,12 @@ export class TodoStore {
         : item.kind === 'memo'
           ? 'todo'
           : 'memo';
-    item.kind = nextKind;
-    if (nextKind === 'todo' && item.status === 'done') {
-      // keep done if already completed
-    }
-    const nowIso = new Date(nowMs).toISOString();
-    item.updatedAt = nowIso;
-    item.lastTouchedAt = nowIso;
-    this.save(data, nowMs);
-    return item;
+    return this.applyUpdate(data, { id, kind: nextKind }, nowMs);
   }
 
   snoozeItem(id: string, days: number = 7, nowMs: number = Date.now()): TodoItem {
     const safeDays = Math.max(1, Math.min(365, Math.round(days)));
-    return this.updateItem({ id, snoozeDays: safeDays, touch: false }, nowMs);
+    return this.updateItem({ id, snoozeDays: safeDays }, nowMs);
   }
 
   clearCompleted(nowMs: number = Date.now()): { removedCount: number } {
@@ -919,6 +972,7 @@ export class TodoStore {
         restoredCount += 1;
       }
     }
+    dedupePlans(data.items);
     data.runtime.lastClearedCompleted = undefined;
     this.save(data, nowMs);
     return { restoredCount };

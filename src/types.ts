@@ -35,6 +35,8 @@ export interface TodoItem {
   priority: ItemPriority;
   tags: string[];
   notes: string;
+  nextStep?: string;
+  planForTag?: string;
   subtasks: Subtask[];
   dueDate?: string;
   workspace?: string;
@@ -109,6 +111,8 @@ export interface CreateItemInput {
   priority?: ItemPriority;
   tags?: string[];
   notes?: string;
+  nextStep?: string;
+  planForTag?: string;
   subtasks?: Array<string | { id?: string; text: string; done?: boolean }>;
   dueDate?: string;
   workspace?: string;
@@ -126,6 +130,8 @@ export interface UpdateItemInput {
   priority?: ItemPriority;
   tags?: string[];
   notes?: string;
+  nextStep?: string | null;
+  planForTag?: string | null;
   subtasks?: Array<{ id?: string; text: string; done?: boolean }>;
   dueDate?: string | null;
   workspace?: string | null;

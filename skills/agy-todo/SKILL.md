@@ -16,8 +16,17 @@ Use this skill when the user wants to track personal todos or short-term memos i
 | Explicit todo request ("创建待办", "加个任务") | `todo_add` | `kind: "todo"`, set `priority` / `tags` / `dueDate` / `notes` / `subtasks` as provided. |
 | Explicit memo request ("帮我记着", "备忘一下") | `todo_add` | `kind: "memo"`, automatically attach project/topic `tags` so it groups with related todos. |
 | Organize chat into todos ("帮我整理一下对话内容并整理待办") | `todo_add` | Extract only real follow-ups with crisp, scannable titles (8–20 Chinese chars) and details in `notes`/`subtasks`. |
-| Resume / complete / edit / snooze | `todo_update` | Pass `status: "in_progress"` or `"done"`, or `snoozeDays: 7`. |
+| Think through the next step ("帮我想下一步", "重新想想") | `todo_list` if needed | Discuss only. Leave the item and its reminder untouched. |
+| Save progress ("保存进展") | `todo_update` | Set `nextStep` on the existing item to one agreed, concrete action. Use `null` to clear it on request. |
+| Set / remove a tag plan ("设为标签规划头", "取消规划头") | `todo_update` | Set `planForTag` to one of this memo's tags or `null`. This replaces any previous plan for the tag, independently of pinning. |
+| Resume / complete / edit / snooze | `todo_update` | For explicit resume pass `status: "in_progress", touch: true`. For completion use `status: "done"`. For snooze use `snoozeDays: 7`. |
 | Delete item or clear completed | `todo_delete` | Pass `id` for one item, or `clearCompleted: true` to clear all completed items (undo snapshot saved). |
+
+## Planning and progress
+
+Read the linked file first when available. Use notes, next step, subtasks and stale days to identify the blocker. Ask one key question if needed, compare 2–3 directions with trade-offs, and propose just one low-cost, testable next step or assess whether to drop the task. Do not execute, bulk-create tasks or update progress during discussion.
+
+When asked to save progress, confirm the target and action if unclear. Preserve notes and subtask IDs. A changed `nextStep`, entering `in_progress`, checking off a subtask or explicitly resuming records progress. Editing metadata or snoozing leaves the progress date alone. Memos are excluded from stale checks.
 
 ## Source Traceability
 

@@ -25,6 +25,20 @@ const I18N = {
     refreshed: '已同步最新状态',
     settings: '设置',
     searchPlaceholder: '搜索标题、备注、标签…',
+    quickPlaceholder: '随手记一下… #标签',
+    viewMemo: '查看',
+    nextStep: '下一步',
+    pendingStep: '未完成步骤',
+    think: '想想下一步',
+    rethink: '重新想想',
+    discuss: '继续讨论',
+    readFirst: '请优先读取关联文件',
+    plan: '规划头',
+    setPlan: '设为标签规划头',
+    unsetPlan: '取消规划头',
+    noPlan: '不设为规划头',
+    thinkPrompt: '帮我想下一步。只讨论，不执行，也不要改动或批量新增待办。卡点不清楚时，先问一个关键问题。比较 2～3 个方向的取舍，最后只建议一个低成本、能验证的下一步，或评估是否值得放弃。',
+    discussPrompt: '请结合这条规划头继续讨论，先核对当前方向和卡点。未经确认不要执行或改动待办。',
     tabActive: '未完成',
     tabInProgress: '进行中',
     tabTodo: '待办',
@@ -98,7 +112,7 @@ const I18N = {
     setAiAuto: 'AI 智能托管',
     setAiAutoDesc: '允许 AI 把已验证完成的任务标为完成，并在查看时提醒久未更新的项（绝不擅自新增）。',
     setStaleDays: '滞留阈值（天）',
-    setStaleDaysDesc: '超过该天数未动时标记为久未更新。',
+    setStaleDaysDesc: '待办连续这么多天没有推进时提醒，备忘不参与。',
     setNotifyMode: '启动时桌面提醒',
     setNotifyModeDesc: '仅在 Antigravity 启动时检测，不打扰对话。',
     notifyActiveAndStale: '进行中与滞留（推荐）',
@@ -130,6 +144,20 @@ const I18N = {
     refreshed: 'Synced latest state',
     settings: 'Settings',
     searchPlaceholder: 'Search title, notes, tags…',
+    quickPlaceholder: 'Quick note… #tag',
+    viewMemo: 'View',
+    nextStep: 'Next step',
+    pendingStep: 'Pending subtask',
+    think: 'Think through next step',
+    rethink: 'Rethink',
+    discuss: 'Continue discussion',
+    readFirst: 'Please read the linked file first',
+    plan: 'Tag plan',
+    setPlan: 'Set as tag plan',
+    unsetPlan: 'Remove tag plan',
+    noPlan: 'No tag plan',
+    thinkPrompt: 'Help me think through the next step. Discuss only. Do not execute, change items or create a backlog. If the blocker is unclear, ask one key question first. Compare the trade-offs of 2–3 directions, then suggest just one low-cost, testable next step or assess whether to drop this.',
+    discussPrompt: 'Continue discussing this tag plan. Check the current direction and blockers first. Wait for confirmation before acting or changing items.',
     tabActive: 'Active',
     tabInProgress: 'In Progress',
     tabTodo: 'Todo',
@@ -203,7 +231,7 @@ const I18N = {
     setAiAuto: 'AI Auto-Manage',
     setAiAutoDesc: 'Allow AI to mark verified tasks done and flag stale items (never adds unasked).',
     setStaleDays: 'Stale threshold (days)',
-    setStaleDaysDesc: 'Flag active items untouched past this threshold.',
+    setStaleDaysDesc: 'Flag active todos after this many days without progress. Memos are excluded.',
     setNotifyMode: 'Startup reminder',
     setNotifyModeDesc: 'Checked asynchronously on startup, zero chat spam.',
     notifyActiveAndStale: 'In progress & stale (Recommended)',
@@ -235,6 +263,9 @@ let activeTab: FilterTab = 'active';
 let selectedTags: string[] = [];
 let searchQuery = '';
 let searchOpen = false;
+let quickDraft = '';
+let quickSaving = false;
+const collapsedPlans = new Set<string>();
 let tagDropdownOpen = false;
 let createModalOpen = false;
 let detailItemId: string | null = null;
@@ -245,6 +276,7 @@ let confirmClearDone = false;
 let toastTimer: number | null = null;
 let toastMessage = '';
 let toastShowUndo = false;
+let toastMemoId = '';
 let hostLocale = '';
 let canMessage = false;
 let canContext = false;
@@ -262,6 +294,8 @@ let createDraft = {
   tags: [] as string[],
   extraTags: '',
   notes: '',
+  nextStep: '',
+  planForTag: '',
 };
 
 const app = new App({ name: 'agy-todo', version: '1.0.0' }, {});
@@ -269,6 +303,7 @@ const app = new App({ name: 'agy-todo', version: '1.0.0' }, {});
 function stateDigest(v: ViewState): string {
   return JSON.stringify({
     items: v.items,
+    staleMap: v.staleMap,
     tagInfos: v.tagInfos,
     settings: v.settings,
     canUndoClear: v.canUndoClear,
@@ -278,6 +313,7 @@ function stateDigest(v: ViewState): string {
 function isUserEditing(): boolean {
   if (settingsOpen || createModalOpen || tagDropdownOpen || detailItemId !== null) return true;
   const active = document.activeElement;
+  if (active?.id === 'quick-note') return quickSaving || Boolean(quickDraft);
   return Boolean(active && active.matches('input, textarea, select'));
 }
 
@@ -322,20 +358,31 @@ function dedupeTags(tags: string[]): string[] {
   return out;
 }
 
+function parseTitle(raw: string, tags: string[]) {
+  const inlineTag = /(?:^|\s)#([^\s#,，]+)/g;
+  const inline = Array.from(raw.matchAll(inlineTag), (m) => m[1]);
+  return {
+    title: raw.replace(inlineTag, '').trim() || raw.trim(),
+    tags: dedupeTags([...tags, ...inline]),
+  };
+}
+
 function todayStr(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function showToast(msg: string, showUndo = false, durationMs = 3600): void {
+function showToast(msg: string, showUndo = false, durationMs = 3600, memoId = ''): void {
   toastMessage = msg;
   toastShowUndo = showUndo;
+  toastMemoId = memoId;
   if (toastTimer !== null) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     toastMessage = '';
     toastShowUndo = false;
+    toastMemoId = '';
     toastTimer = null;
-    render();
+    document.querySelector('.toast-bar')?.remove();
   }, durationMs);
   render();
 }
@@ -352,7 +399,9 @@ function applyResult(res: { structuredContent?: unknown }): void {
   render();
 }
 
-async function callAppTool(name: string, args: Record<string, unknown> = {}): Promise<ViewState | null> {
+type AppState = ViewState & { createdId?: string };
+
+async function callAppTool(name: string, args: Record<string, unknown> = {}): Promise<AppState | null> {
   try {
     const res = await app.callServerTool({ name, arguments: args });
     if (res.isError) {
@@ -397,18 +446,25 @@ async function syncState(options: { force?: boolean; notify?: boolean } = {}): P
   }
 }
 
-function formatItemPayload(item: TodoItem): string {
-  const lines = [`[${item.kind === 'memo' ? 'Memo' : 'Todo'}] ${item.title}`];
-  lines.push(`Status: ${item.status} | Priority: ${item.priority}`);
-  if (item.tags.length) lines.push(`Tags: ${item.tags.map((tag) => `#${tag}`).join(' ')}`);
-  if (item.dueDate) lines.push(`Due: ${item.dueDate}`);
-  if (item.filePath) lines.push(`File: ${item.filePath}`);
-  if (item.notes.trim()) lines.push(`Notes:\n${item.notes.trim()}`);
+function formatItemPayload(item: TodoItem, action = ''): string {
+  const l = t();
+  const stale = state?.staleMap[item.id];
+  const lines = [`[${item.kind === 'memo' ? l.kindMemo : l.kindTodo}] ${item.title}`];
+  lines.push(`${l.fieldStatus}: ${item.status} | ${l.fieldPriority}: ${item.priority}`);
+  if (item.tags.length) lines.push(`${l.fieldTags}: ${item.tags.map((tag) => `#${tag}`).join(' ')}`);
+  if (item.planForTag) lines.push(`${l.plan}: #${item.planForTag}`);
+  if (item.dueDate) lines.push(`${l.fieldDue}: ${item.dueDate}`);
+  if (stale?.isStale) lines.push(l.staleTag(stale.daysElapsed));
+  if (item.filePath) lines.push(`${l.readFirst}: ${item.filePath}`);
+  if (item.nextStep) lines.push(`${l.nextStep}: ${item.nextStep}`);
+  if (item.notes.trim()) lines.push(`${l.fieldNotes}:\n${item.notes.trim()}`);
   if (item.subtasks.length) {
-    lines.push('Subtasks:');
+    lines.push(l.fieldSubtasks);
     for (const st of item.subtasks) lines.push(`- [${st.done ? 'x' : ' '}] ${st.text}`);
   }
   lines.push(`(agy-todo id: ${item.id})`);
+  if (action === 'think') lines.push('', l.thinkPrompt);
+  if (action === 'discuss') lines.push('', l.discussPrompt);
   return lines.join('\n');
 }
 
@@ -439,6 +495,7 @@ function getFilteredItems(): TodoItem[] {
       const hay = [
         item.title,
         item.notes,
+        item.nextStep ?? '',
         item.tags.join(' '),
         item.subtasks.map((s) => s.text).join(' '),
         item.filePath ?? '',
@@ -489,6 +546,86 @@ function renderTagPopover(): string {
   `;
 }
 
+function renderNextStep(item: TodoItem): string {
+  if (item.nextStep) {
+    return `<div class="next-step"><strong>${esc(t().nextStep)}</strong> ${esc(item.nextStep)}</div>`;
+  }
+  const pending = item.subtasks.find((st) => !st.done);
+  return pending && item.status !== 'done'
+    ? `<div class="muted pending-step">${esc(t().pendingStep)} · ${esc(pending.text)}</div>` : '';
+}
+
+function planOptions(tags: string[], current = '', quick = false): string {
+  const l = t();
+  const empty = quick ? (current ? l.unsetPlan : l.setPlan) : l.noPlan;
+  return `<option value="" ${quick && !current ? 'disabled selected' : ''}>${esc(empty)}</option>` +
+    tags.map((tag) => {
+      const selected = tag.toLowerCase() === current.toLowerCase();
+      const label = quick && selected ? `${l.plan} · #${tag}` : `#${tag}`;
+      return `<option value="${esc(tag)}" ${selected ? 'selected' : ''}>${esc(label)}</option>`;
+    }).join('');
+}
+
+function renderPlanPicker(item: TodoItem): string {
+  if (item.kind !== 'memo' || !item.tags.length) return '';
+  return `<select class="select-sm plan-picker" data-plan-id="${esc(item.id)}" aria-label="${esc(t().setPlan)}">
+    ${planOptions(item.tags, item.planForTag, true)}
+  </select>`;
+}
+
+function renderPlanningFields(nextStep = '', planForTag = ''): string {
+  return `
+    <label class="field">
+      <span class="field-label">${esc(t().nextStep)}</span>
+      <textarea class="textarea-sm step-input" data-field="nextStep" rows="2">${esc(nextStep)}</textarea>
+    </label>
+    <label class="field" id="plan-field" hidden>
+      <span class="field-label">${esc(t().setPlan)}</span>
+      <select class="select-sm" data-field="planForTag" data-initial="${esc(planForTag)}"></select>
+    </label>
+  `;
+}
+
+function renderThinkButton(item: TodoItem, stale = false): string {
+  return canMessage
+    ? `<button class="${stale ? 'btn-sm' : 'link-btn think-btn'}" data-action="think" data-id="${esc(item.id)}">${esc(stale ? t().rethink : t().think)}</button>`
+    : '';
+}
+
+function renderPlan(item: TodoItem): string {
+  const l = t();
+  const expanded = !collapsedPlans.has(item.id);
+  return `
+    <section class="tag-plan">
+      <button class="plan-title" data-action="toggle-plan" data-id="${esc(item.id)}" aria-expanded="${expanded}">
+        <span>${expanded ? '▾' : '▸'} ${esc(l.plan)} · #${esc(item.planForTag)}</span> ${esc(item.title)}
+      </button>
+      ${expanded ? `
+        ${item.notes.trim() ? `<div class="plan-notes">${esc(item.notes.trim())}</div>` : ''}
+        ${renderNextStep(item)}
+        <div class="drawer-actions">
+          ${renderThinkButton(item)}
+          ${canMessage ? `<button class="link-btn" data-action="discuss" data-id="${esc(item.id)}">${esc(l.discuss)}</button>` : ''}
+          <button class="link-btn" data-action="open-detail" data-id="${esc(item.id)}">${esc(l.moreTitle)}</button>
+          <button class="link-btn" data-action="unset-plan" data-id="${esc(item.id)}">${esc(l.unsetPlan)}</button>
+        </div>
+      ` : ''}
+    </section>
+  `;
+}
+
+function renderStaleActions(item: TodoItem): string {
+  const l = t();
+  return `
+    <div class="item-quick-stale">
+      <button class="btn-sm accent" data-action="resume" data-id="${esc(item.id)}">${esc(l.continueBtn)}</button>
+      ${renderThinkButton(item, true)}
+      ${!canMessage ? `<button class="btn-sm success" data-action="mark-done" data-id="${esc(item.id)}">${esc(l.doneBtn)}</button>` : ''}
+      <button class="btn-sm warn" data-action="snooze" data-id="${esc(item.id)}">${esc(l.snoozeBtn)}</button>
+    </div>
+  `;
+}
+
 function renderCard(item: TodoItem): string {
   const l = t();
   const stale = state?.staleMap[item.id];
@@ -521,13 +658,8 @@ function renderCard(item: TodoItem): string {
     badges.push(`<span class="badge">+${item.tags.length - 3}</span>`);
   }
 
-  const staleActions = stale?.isStale ? `
-    <div class="item-quick-stale">
-      <button class="btn-sm accent" data-action="resume" data-id="${esc(item.id)}">${esc(l.continueBtn)}</button>
-      <button class="btn-sm success" data-action="mark-done" data-id="${esc(item.id)}">${esc(l.doneBtn)}</button>
-      <button class="btn-sm warn" data-action="snooze" data-id="${esc(item.id)}">${esc(l.snoozeBtn)}</button>
-    </div>
-  ` : '';
+  if (!stale?.isStale && canMessage) badges.push(renderThinkButton(item));
+  if (item.kind === 'memo' && item.tags.length) badges.push(renderPlanPicker(item));
 
   return `
     <article class="item-card kind-${item.kind} priority-${item.priority} ${item.status === 'done' ? 'done' : ''}" data-action="open-detail" data-id="${esc(item.id)}">
@@ -538,8 +670,9 @@ function renderCard(item: TodoItem): string {
             <div class="item-title">${esc(item.title)}</div>
             <button class="more-btn" data-action="open-detail" data-id="${esc(item.id)}" title="${esc(l.moreTitle)}">⋯</button>
           </div>
+          ${renderNextStep(item)}
           ${badges.length > 0 ? `<div class="item-badges">${badges.join('')}</div>` : ''}
-          ${staleActions}
+          ${stale?.isStale ? renderStaleActions(item) : ''}
         </div>
       </div>
     </article>
@@ -605,6 +738,7 @@ function renderDetailModal(): string {
             <span class="field-label">${esc(l.fieldTags)}</span>
             <input class="input-sm" data-field="tags" value="${esc(item.tags.join(', '))}" placeholder="${esc(l.tagsPlaceholder)}" />
           </div>
+          ${renderPlanningFields(item.nextStep, item.planForTag)}
           <div class="field">
             <span class="field-label">${esc(l.fieldFile)}</span>
             <input class="input-sm" data-field="filePath" value="${esc(item.filePath ?? '')}" placeholder="C:\\path\\to\\file.ts" />
@@ -640,6 +774,9 @@ function renderDetailModal(): string {
 
   const linkActions: string[] = [];
   if (canMessage) {
+    if (stale?.isStale) {
+      linkActions.push(`<button class="btn-sm success" data-action="mark-done" data-id="${esc(item.id)}">${esc(l.doneBtn)}</button>`);
+    }
     linkActions.push(`<button class="btn-sm" data-action="send-chat" data-id="${esc(item.id)}">${esc(l.sendChat)}</button>`);
     linkActions.push(`<button class="btn-sm" data-action="new-chat" data-id="${esc(item.id)}">${esc(l.newChat)}</button>`);
   }
@@ -673,13 +810,11 @@ function renderDetailModal(): string {
           ${item.tags.map((tag) => `<span class="tag-chip">#${esc(tag)}</span>`).join('')}
         </div>
 
-        ${stale?.isStale ? `
-          <div class="item-quick-stale">
-            <button class="btn-sm accent" data-action="resume" data-id="${esc(item.id)}">${esc(l.continueBtn)}</button>
-            <button class="btn-sm success" data-action="mark-done" data-id="${esc(item.id)}">${esc(l.doneBtn)}</button>
-            <button class="btn-sm warn" data-action="snooze" data-id="${esc(item.id)}">${esc(l.snoozeBtn)}</button>
-          </div>
-        ` : ''}
+        ${renderNextStep(item)}
+        <div class="drawer-actions">
+          ${stale?.isStale ? renderStaleActions(item) : renderThinkButton(item)}
+          ${renderPlanPicker(item)}
+        </div>
 
         ${item.notes.trim() ? `<div class="detail-notes">${esc(item.notes.trim())}</div>` : ''}
 
@@ -770,6 +905,7 @@ function renderCreateModal(): string {
           ` : ''}
           <input id="create-tags" class="input-sm" value="${esc(createDraft.extraTags)}" placeholder="${esc(l.tagsPlaceholder)}" />
         </div>
+        ${renderPlanningFields(createDraft.nextStep, createDraft.planForTag)}
         <div class="field">
           <span class="field-label">${esc(l.fieldNotes)}</span>
           <textarea id="create-notes" class="textarea-sm" placeholder="${esc(l.notesPlaceholder)}">${esc(createDraft.notes)}</textarea>
@@ -881,7 +1017,19 @@ function render(): void {
 
   const l = t();
   const { stats, settings } = state;
-  const items = getFilteredItems();
+  const plan = selectedTags.length === 1
+    ? state.items.find((item) => item.planForTag && isTagSelected(item.planForTag))
+    : undefined;
+  const items = getFilteredItems().filter((item) => item.id !== plan?.id);
+  const refocusQuick = document.activeElement?.id === 'quick-note';
+  // Subtasks save immediately and redraw the modal. Keep unsaved fields intact.
+  const editor = detailEditing ? root.querySelector<HTMLElement>('[data-editor-for]') : null;
+  const draft = new Map<string, string>();
+  if (editor && editor.dataset.editorFor === detailItemId) {
+    editor.querySelectorAll<HTMLInputElement>('[data-field]').forEach((el) => {
+      draft.set(el.dataset.field!, el.value);
+    });
+  }
 
   const tabOptions: Array<{ key: FilterTab; label: string; count: number }> = [
     { key: 'active', label: l.tabActive, count: stats.totalActive },
@@ -924,6 +1072,9 @@ function render(): void {
       <button class="icon-btn ${searchOpen || searchQuery ? 'active' : ''}" data-action="toggle-search" title="${esc(l.searchPlaceholder)}">🔍</button>
     </div>
 
+    <input id="quick-note" class="input-sm quick-note" value="${esc(quickDraft)}" placeholder="${esc(l.quickPlaceholder)}"
+      aria-label="${esc(l.quickPlaceholder)}" autocomplete="off" ${quickSaving ? 'readonly' : ''} />
+
     ${searchOpen || searchQuery ? `
       <div class="search-collapse">
         <input id="search-input" class="search-input" value="${esc(searchQuery)}" placeholder="${esc(l.searchPlaceholder)}" />
@@ -953,7 +1104,8 @@ function render(): void {
     ` : ''}
 
     <main class="list">
-      ${items.length > 0 ? items.map(renderCard).join('') : `
+      ${plan ? renderPlan(plan) : ''}
+      ${items.length > 0 || plan ? items.map(renderCard).join('') : `
         <div class="empty-state">
           <div>${esc(l.empty)}</div>
           <button class="btn-sm accent" data-action="open-create">${esc(l.newBtn)}</button>
@@ -962,8 +1114,9 @@ function render(): void {
     </main>
 
     ${toastMessage ? `
-      <div class="toast-bar">
+      <div class="toast-bar" role="status">
         <span>${esc(toastMessage)}</span>
+        ${toastMemoId ? `<button class="btn-sm accent" data-action="view-memo" data-id="${esc(toastMemoId)}">${esc(l.viewMemo)}</button>` : ''}
         ${toastShowUndo && state.canUndoClear ? `<button class="btn-sm accent" data-action="undo-clear">${esc(l.undoBtn)}</button>` : ''}
       </div>
     ` : ''}
@@ -973,7 +1126,16 @@ function render(): void {
     ${renderSettingsModal()}
   `;
 
+  if (draft.size) {
+    root.querySelectorAll<HTMLInputElement>('[data-editor-for] [data-field]').forEach((el) => {
+      const value = draft.get(el.dataset.field!);
+      if (value === undefined) return;
+      if (el.dataset.field === 'planForTag') el.dataset.initial = value;
+      else el.value = value;
+    });
+  }
   bindEvents(root);
+  if (refocusQuick) document.getElementById('quick-note')?.focus();
 }
 
 function captureCreateDraft(): void {
@@ -989,6 +1151,8 @@ function captureCreateDraft(): void {
   if (dueEl) createDraft.dueDate = dueEl.value;
   if (tagsEl) createDraft.extraTags = tagsEl.value;
   if (notesEl) createDraft.notes = notesEl.value;
+  createDraft.nextStep = document.querySelector<HTMLTextAreaElement>('[data-field="nextStep"]')?.value ?? '';
+  createDraft.planForTag = document.querySelector<HTMLSelectElement>('[data-field="planForTag"]')?.value ?? '';
 }
 
 function resetCreateDraft(): void {
@@ -1000,6 +1164,8 @@ function resetCreateDraft(): void {
     tags: [...selectedTags],
     extraTags: '',
     notes: '',
+    nextStep: '',
+    planForTag: '',
   };
 }
 
@@ -1010,20 +1176,35 @@ async function submitCreateModal(): Promise<void> {
     (document.getElementById('create-title') as HTMLInputElement | null)?.focus();
     return;
   }
-  const inlineTags = Array.from(rawTitle.matchAll(/(?:^|\s)#([^\s#,，]+)/g)).map((m) => m[1]);
-  const cleanTitle = rawTitle.replace(/(?:^|\s)#([^\s#,，]+)/g, '').trim() || rawTitle;
-  const tags = dedupeTags([...createDraft.tags, ...parseTagsInput(createDraft.extraTags), ...inlineTags]);
-
   const next = await callAppTool('app_create_item', {
-    title: cleanTitle,
+    ...parseTitle(rawTitle, [...createDraft.tags, ...parseTagsInput(createDraft.extraTags)]),
     kind: createDraft.kind,
     priority: createDraft.priority,
     dueDate: createDraft.dueDate.trim() || undefined,
-    tags,
     notes: createDraft.notes,
+    nextStep: createDraft.nextStep,
+    planForTag: createDraft.planForTag || undefined,
   });
   if (next) {
     createModalOpen = false;
+    render();
+  }
+}
+
+async function submitQuickNote(): Promise<void> {
+  if (quickSaving || !quickDraft.trim()) return;
+  quickSaving = true;
+  const input = document.querySelector<HTMLInputElement>('#quick-note');
+  if (input) input.readOnly = true;
+  const result = await callAppTool('app_create_item', {
+    kind: 'memo',
+    ...parseTitle(quickDraft.trim(), selectedTags.length === 1 ? selectedTags : []),
+  });
+  quickSaving = false;
+  if (result) quickDraft = '';
+  if (result?.createdId && !getFilteredItems().some((item) => item.id === result.createdId)) {
+    showToast(`${t().savedMsg} ·`, false, 4500, result.createdId);
+  } else {
     render();
   }
 }
@@ -1040,7 +1221,42 @@ async function submitNewTag(): Promise<void> {
   }
 }
 
+function bindPlanFields(root: HTMLElement): void {
+  const field = root.querySelector<HTMLElement>('#plan-field');
+  const select = field?.querySelector('select');
+  const kind = root.querySelector<HTMLSelectElement>('#create-kind, [data-field="kind"]');
+  const tags = root.querySelector<HTMLInputElement>('#create-tags, [data-field="tags"]');
+  const title = root.querySelector<HTMLInputElement>('#create-title');
+  if (!field || !select || !kind || !tags) return;
+  const refresh = () => {
+    const extra = parseTagsInput(tags.value);
+    const options = title ? parseTitle(title.value, [...createDraft.tags, ...extra]).tags : dedupeTags(extra);
+    field.hidden = kind.value !== 'memo' || !options.length;
+    select.innerHTML = planOptions(field.hidden ? [] : options, select.value || select.dataset.initial);
+    delete select.dataset.initial;
+  };
+  refresh();
+  kind.addEventListener('change', refresh);
+  tags.addEventListener('input', refresh);
+  title?.addEventListener('input', refresh);
+}
+
 function bindEvents(root: HTMLElement): void {
+  bindPlanFields(root);
+  root.querySelectorAll<HTMLSelectElement>('[data-plan-id]').forEach((picker) => {
+    picker.addEventListener('click', (ev) => ev.stopPropagation());
+    picker.addEventListener('change', async () => {
+      await callAppTool('app_update_item', { id: picker.dataset.planId, planForTag: picker.value || null });
+    });
+  });
+
+  const quick = root.querySelector<HTMLInputElement>('#quick-note');
+  quick?.addEventListener('input', () => { quickDraft = quick.value; });
+  quick?.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || ev.isComposing || ev.keyCode === 229 || ev.repeat) return;
+    ev.preventDefault();
+    void submitQuickNote();
+  });
   const catSel = document.getElementById('category-select') as HTMLSelectElement | null;
   catSel?.addEventListener('change', () => {
     activeTab = (catSel.value as FilterTab) || 'active';
@@ -1174,6 +1390,23 @@ function bindEvents(root: HTMLElement): void {
       } else if (action === 'clear-search') {
         searchQuery = '';
         render();
+      } else if (action === 'view-memo') {
+        const item = state?.items.find((i) => i.id === id);
+        if (!item?.tags.some(isTagSelected)) selectedTags = [];
+        activeTab = 'memo';
+        searchQuery = '';
+        tagDropdownOpen = false;
+        confirmClearDone = false;
+        toastMessage = '';
+        toastMemoId = '';
+        render();
+        root.querySelector(`article[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
+      } else if (action === 'toggle-plan') {
+        if (collapsedPlans.has(id)) collapsedPlans.delete(id);
+        else collapsedPlans.add(id);
+        render();
+      } else if (action === 'unset-plan') {
+        await callAppTool('app_update_item', { id, planForTag: null });
       } else if (action === 'switch-tab') {
         activeTab = (el.getAttribute('data-tab') as FilterTab) || 'active';
         confirmClearDone = false;
@@ -1226,7 +1459,7 @@ function bindEvents(root: HTMLElement): void {
             : item.status === 'todo' ? 'in_progress' : item.status === 'in_progress' ? 'done' : 'todo';
         await callAppTool('app_update_item', { id, status: nextStatus });
       } else if (action === 'resume') {
-        await callAppTool('app_update_item', { id, status: 'in_progress' });
+        await callAppTool('app_update_item', { id, status: 'in_progress', touch: true });
       } else if (action === 'mark-done') {
         await callAppTool('app_update_item', { id, status: 'done' });
       } else if (action === 'snooze') {
@@ -1278,12 +1511,17 @@ function bindEvents(root: HTMLElement): void {
         const val = (sel: string) =>
           (box.querySelector(`[data-field="${sel}"]`) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null)?.value ?? '';
         const title = val('title').trim();
-        if (!title) return;
+        const item = state?.items.find((i) => i.id === id);
+        if (!title || !item) return;
+        const nextStep = val('nextStep').trim();
+        const planForTag = val('planForTag');
         const next = await callAppTool('app_update_item', {
           id,
           title,
           kind: val('kind') as ItemKind,
-          status: val('status') as ItemStatus,
+          status: val('status') === item.status ? undefined : val('status'),
+          nextStep: nextStep === (item.nextStep ?? '').replace(/\r\n?/g, '\n') ? undefined : nextStep || null,
+          planForTag: planForTag === (item.planForTag ?? '') ? undefined : planForTag || null,
           priority: val('priority') as ItemPriority,
           dueDate: val('dueDate').trim() || null,
           tags: parseTagsInput(val('tags')),
@@ -1334,14 +1572,18 @@ function bindEvents(root: HTMLElement): void {
         toastMessage = '';
         toastShowUndo = false;
         await callAppTool('app_undo_clear_completed', {});
-      } else if (action === 'send-chat' && state) {
+      } else if ((action === 'send-chat' || action === 'think' || action === 'discuss') && state) {
         const item = state.items.find((x) => x.id === id);
         if (!item) return;
-        await app.sendMessage({
-          role: 'user',
-          content: [{ type: 'text', text: formatItemPayload(item) }],
-        });
-        showToast(t().sentToChat);
+        try {
+          await app.sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text: formatItemPayload(item, action) }],
+          });
+          showToast(t().sentToChat);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : String(err));
+        }
       } else if (action === 'new-chat' && state) {
         const item = state.items.find((x) => x.id === id);
         if (!item) return;
